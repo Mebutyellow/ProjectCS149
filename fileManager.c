@@ -1,4 +1,3 @@
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +62,7 @@ static struct openFileInfo openInformation;
 union block sector[100];
 
 static struct nodeType *free_list;
+static unsigned char bitmap[(NUM_SECTORS + 7) / 8];   // 1 bit per sector, 1 = used
 static int current_directory;
 
 static char current_path[128] = "~";
@@ -104,6 +104,8 @@ static int buildList(void)
 {
     int i;
     free_list = NULL;
+    memset(bitmap, 0, sizeof(bitmap));
+    bitmap[0] |= 1;                 // sector 0 is the root, always used
     for (i = NUM_SECTORS - 1; i >= 1; --i) {
         struct nodeType *node = malloc(sizeof(struct nodeType));
         if (node == NULL)
@@ -125,11 +127,15 @@ static int Remove(void)
     free_list = node->link;
     result = node->info;
     free(node);
+    bitmap[result / 8] |= (1 << (result % 8));
     return result;
 }
 
 static void Insert(int sector_number)
 {
+    if (!(bitmap[sector_number / 8] & (1 << (sector_number % 8))))
+        return;                     // already free, don't add it twice
+
     struct nodeType *node = malloc(sizeof(struct nodeType));
     if (node == NULL) {
         fprintf(stderr, "Unable to return sector %d to the free list.\n",
@@ -139,6 +145,7 @@ static void Insert(int sector_number)
     node->info = sector_number;
     node->link = free_list;
     free_list = node;
+    bitmap[sector_number / 8] &= ~(1 << (sector_number % 8));
 }
 
 
@@ -148,7 +155,7 @@ static int findFile(int dir_sector, const char *name, int *found_sector){
 
     int s = dir_sector;
 
-    while (s > 0 || s == dir_sector) {
+    do {
         for (int i = 0; i < DIR_ENTRIES; ++i) {
             if (sector[s].directory.dir[i].type != 'F' &&
                 strcmp(sector[s].directory.dir[i].name, name) == 0) {
@@ -157,7 +164,7 @@ static int findFile(int dir_sector, const char *name, int *found_sector){
             }
         }
         s = sector[s].directory.frwd;
-    }
+    } while (s > 0);
     return -1;
 }
 
@@ -167,7 +174,7 @@ static int findFreeEntry(int dir_sector, int *found_sector){
     int s = dir_sector;
     int last = dir_sector;
 
-    while (s > 0 || s == dir_sector) {
+    do {
         if (sector[s].directory.free > 0) {
             for (int i = 0; i < DIR_ENTRIES; ++i) {
                 if (sector[s].directory.dir[i].type == 'F') {
@@ -178,13 +185,13 @@ static int findFreeEntry(int dir_sector, int *found_sector){
         }
         last = s;
         s = sector[s].directory.frwd;
-    }
+    } while (s > 0);
 
     int n = Remove();
     if (n == -1)
         return -1;
 
-    createSector(n, last, -1);
+    createSector(n, last, 0);
     sector[last].directory.frwd = n;
 
     *found_sector = n;
@@ -226,7 +233,7 @@ static void create(char type, const char *name){
             printf("Error: no free sectors available.\n");
             return;
         }
-        createSector(new_sector, -1, -1);
+        createSector(new_sector, 0, 0);
     }
 
     sector[dir_sector].directory.dir[entry_index].type = type;
@@ -243,17 +250,21 @@ static void printDirectory(int dir_sector){
     int s = dir_sector;
 
     printf("Directory contents:\n");
-    while (s > 0 || s == dir_sector) {
+    do {
         for (int i = 0; i < DIR_ENTRIES; ++i) {
             if (sector[s].directory.dir[i].type == 'F')
                 continue;
             if (sector[s].directory.dir[i].type == 'D')
                 printf("D  %s\n", sector[s].directory.dir[i].name);
-            else
-                printf("U  %s  %d bytes\n", sector[s].directory.dir[i].name, sector[s].directory.dir[i].size);
+            else{
+                printf("U  %s  %d bytes  blocks:", sector[s].directory.dir[i].name, sector[s].directory.dir[i].size);
+                for (int b = sector[s].directory.dir[i].link; b != 0; b = sector[b].data.frwdf)
+                    printf(" %d", b);
+                printf("\n");
+            }
         }
         s = sector[s].directory.frwd;
-    }
+    } while (s > 0);
 
 }
 
